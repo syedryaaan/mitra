@@ -27,6 +27,7 @@ function AppRoutes() {
     <Routes>
       <Route path="/language" element={<LanguageSelectPage />} />
       <Route path="/onboarding" element={<OnboardingPage />} />
+      <Route path="/login" element={<Navigate to="/onboarding" replace />} />
       <Route
         path="/dashboard"
         element={

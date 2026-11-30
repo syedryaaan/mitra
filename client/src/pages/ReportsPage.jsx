@@ -11,7 +11,7 @@ import {
   Cell,
   Legend,
 } from 'recharts';
-import { Sparkles, Sprout } from 'lucide-react';
+import { Sparkles, Sprout, AlertTriangle, RefreshCw } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { getCropDisplay, getUnitDisplay, t } from '../i18n/translations';
 import { formatINR, formatNumberIN } from '../utils/calculations';
@@ -21,7 +21,7 @@ const CROP_COLORS = ['#14532D', '#22C55E', '#FACC15', '#16A34A', '#84CC16', '#0D
 const PAYMENT_COLORS = ['#22C55E', '#F59E0B'];
 
 export function ReportsPage() {
-  const { language, transactions } = useApp();
+  const { language, transactions, dataError, refreshData } = useApp();
   const [period, setPeriod] = useState('all');
 
   const analytics = useMemo(
@@ -49,6 +49,25 @@ export function ReportsPage() {
 
   return (
     <div className="space-y-5">
+      {dataError && (
+        <div
+          role="alert"
+          className="bg-rose-50 border border-rose-200 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 text-sm text-rose-900"
+        >
+          <div className="flex items-center gap-2 font-semibold">
+            <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0" />
+            <span>{dataError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={refreshData}
+            className="px-3.5 py-1.5 rounded-xl bg-rose-700 text-white text-xs font-bold inline-flex items-center gap-1.5 hover:bg-rose-800"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>{t(language, 'retryRecording')}</span>
+          </button>
+        </div>
+      )}
       {/* Header & Period Filter */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>

@@ -91,4 +91,81 @@ describe('speechService & useSpeechSynthesis', () => {
     expect(result.current.hasMatchingVoice).toBe(false);
     vi.useRealTimers();
   });
+
+  it('rejects empty text, raw JSON, and internal stack traces without calling speechSynthesis.speak', () => {
+    const { result } = renderHook(() =>
+      useSpeechSynthesis({ lang: 'en', enabled: true })
+    );
+
+    let ok1, ok2, ok3;
+    act(() => {
+      ok1 = result.current.speak('   ');
+      ok2 = result.current.speak('{"status":"ok","reply":"hidden"}');
+      ok3 = result.current.speak('TypeError: bad\n    at fn (app.js:10:2)');
+    });
+
+    expect(ok1).toBe(false);
+    expect(ok2).toBe(false);
+    expect(ok3).toBe(false);
+    expect(window.speechSynthesis.speak).not.toHaveBeenCalled();
+    expect(result.current.status).toBe('idle');
+    vi.useRealTimers();
+  });
+
+  it('completes speech cleanly on onend and surfaces non-autoplay synthesis errors', () => {
+    const { result } = renderHook(() =>
+      useSpeechSynthesis({ lang: 'en', enabled: true })
+    );
+
+    act(() => {
+      result.current.speak('Wheat price is 2200 rupees per quintal.');
+    });
+    expect(result.current.status).toBe('speaking');
+
+    const firstUtterance = window.speechSynthesis.speak.mock.calls[0][0];
+    act(() => {
+      window.speechSynthesis.speaking = false;
+      firstUtterance.onend?.();
+    });
+    expect(result.current.status).toBe('idle');
+
+    window.speechSynthesis.speak.mockImplementationOnce((utterance) => {
+      utterance.onstart?.();
+      utterance.onerror?.({ error: 'synthesis-failed' });
+    });
+
+    act(() => {
+      result.current.speak('Next answer');
+    });
+    expect(result.current.status).toBe('error');
+    expect(result.current.errorCode).toBe('synthesis-failed');
+    vi.useRealTimers();
+  });
+
+  it('updates matchedVoice when voiceschanged fires for Telugu', () => {
+    let voicesChangedCb = null;
+    window.speechSynthesis.getVoices.mockReturnValue([
+      { name: 'Rishi', lang: 'en-IN', voiceURI: 'Rishi' },
+    ]);
+    window.speechSynthesis.addEventListener.mockImplementation((event, cb) => {
+      if (event === 'voiceschanged') voicesChangedCb = cb;
+    });
+
+    const { result } = renderHook(() =>
+      useSpeechSynthesis({ lang: 'te', enabled: true })
+    );
+    expect(result.current.hasMatchingVoice).toBe(false);
+
+    window.speechSynthesis.getVoices.mockReturnValue([
+      { name: 'Rishi', lang: 'en-IN', voiceURI: 'Rishi' },
+      { name: 'Google తెలుగు', lang: 'te-IN', voiceURI: 'Google తెలుగు' },
+    ]);
+    act(() => {
+      voicesChangedCb?.();
+    });
+
+    expect(result.current.hasMatchingVoice).toBe(true);
+    expect(result.current.matchedVoice?.lang).toBe('te-IN');
+    vi.useRealTimers();
+  });
 });

@@ -161,17 +161,23 @@ Never invent negative numbers or guess unmentioned amounts. If the sentence is a
   const deadline = Date.now() + OVERALL_AI_BUDGET_MS;
 
   if (geminiKey) {
-    const models = ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.1-flash-lite'];
+    const models = [
+      'gemini-3.5-flash-lite',
+      'gemini-flash-lite-latest',
+      'gemini-flash-latest',
+      'gemini-3.1-flash-lite',
+    ];
     for (const model of models) {
       if (deadline - Date.now() < 800) break;
       try {
         const response = await fetchWithRetry(
-          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
-            geminiKey
-          )}`,
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
           {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              'X-goog-api-key': geminiKey,
+            },
             body: JSON.stringify({
               contents: [
                 {
@@ -349,17 +355,23 @@ Return ONLY valid JSON:
   let failureReason = null;
 
   if (geminiKey) {
-    const models = ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.1-flash-lite'];
+    const models = [
+      'gemini-3.5-flash-lite',
+      'gemini-flash-lite-latest',
+      'gemini-flash-latest',
+      'gemini-3.1-flash-lite',
+    ];
     for (const model of models) {
       if (deadline - Date.now() < 800) break;
       try {
         const response = await fetchWithRetry(
-          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
-            geminiKey
-          )}`,
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
           {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              'X-goog-api-key': geminiKey,
+            },
             body: JSON.stringify({
               contents: [{ role: 'user', parts: [{ text: promptBody }] }],
               generationConfig: {

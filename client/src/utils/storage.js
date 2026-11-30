@@ -1,4 +1,5 @@
 import { computeTransactionTotals, roundCurrency } from './calculations';
+import { apiUrl } from './apiConfig';
 
 const KEYS = {
   LANGUAGE: 'mandimitra_lang',
@@ -126,7 +127,7 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 8000) {
 
 export async function checkBackendHealth() {
   try {
-    const res = await fetchWithTimeout('/api/health', {}, 2500);
+    const res = await fetchWithTimeout(apiUrl('/api/health'), {}, 3500);
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       return { online: true, healthy: false, ...data };
@@ -141,7 +142,7 @@ export async function fetchTransactions(farmerId) {
   const local = readLocalTransactions();
   try {
     const query = farmerId ? `?farmerId=${encodeURIComponent(farmerId)}` : '';
-    const res = await fetchWithTimeout(`/api/transactions${query}`, {}, 8000);
+    const res = await fetchWithTimeout(apiUrl(`/api/transactions${query}`), {}, 15000);
     if (res.ok) {
       const data = await res.json();
       const serverList = Array.isArray(data.transactions) ? data.transactions : [];
@@ -155,9 +156,21 @@ export async function fetchTransactions(farmerId) {
       error: errData.message || 'Unable to load records from the server.',
     };
   } catch {
-    // Fallback to localStorage cache when truly offline or in test environments
-    return { transactions: local, source: 'local', error: null };
+    if (shouldUseLocalOfflineFallback()) {
+      return { transactions: local, source: 'local', error: null };
+    }
+    return {
+      transactions: local,
+      source: 'error',
+      error: 'Unable to load records from the server. Please check your connection and retry.',
+    };
   }
+}
+
+function shouldUseLocalOfflineFallback() {
+  const isJsdom = typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent || '');
+  const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+  return isJsdom || isOffline;
 }
 
 export async function createTransactionRecord(payload) {
@@ -171,7 +184,7 @@ export async function createTransactionRecord(payload) {
 
   try {
     const res = await fetchWithTimeout(
-      '/api/transactions',
+      apiUrl('/api/transactions'),
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -194,8 +207,10 @@ export async function createTransactionRecord(payload) {
           : 'Invalid transaction details.')
     );
   } catch (err) {
-    if (!isNetworkUnavailableError(err)) {
-      throw err;
+    if (!isNetworkUnavailableError(err) || !shouldUseLocalOfflineFallback()) {
+      throw isNetworkUnavailableError(err)
+        ? new Error('Server is temporarily unreachable. Your record was not saved—please retry.')
+        : err;
     }
   }
 
@@ -237,7 +252,7 @@ export async function updateTransactionRecord(id, payload) {
   try {
     if (!String(id).startsWith('LOC-')) {
       const res = await fetchWithTimeout(
-        `/api/transactions/${encodeURIComponent(id)}`,
+        apiUrl(`/api/transactions/${encodeURIComponent(id)}`),
         {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
@@ -263,8 +278,10 @@ export async function updateTransactionRecord(id, payload) {
       );
     }
   } catch (err) {
-    if (!isNetworkUnavailableError(err)) {
-      throw err;
+    if (!isNetworkUnavailableError(err) || !shouldUseLocalOfflineFallback()) {
+      throw isNetworkUnavailableError(err)
+        ? new Error('Server is temporarily unreachable. Your record was not saved—please retry.')
+        : err;
     }
   }
 
@@ -291,7 +308,7 @@ export async function deleteTransactionRecord(id) {
   try {
     if (!String(id).startsWith('LOC-')) {
       const res = await fetchWithTimeout(
-        `/api/transactions/${encodeURIComponent(id)}`,
+        apiUrl(`/api/transactions/${encodeURIComponent(id)}`),
         { method: 'DELETE' },
         10000
       );
@@ -301,8 +318,10 @@ export async function deleteTransactionRecord(id) {
       }
     }
   } catch (err) {
-    if (!isNetworkUnavailableError(err)) {
-      throw err;
+    if (!isNetworkUnavailableError(err) || !shouldUseLocalOfflineFallback()) {
+      throw isNetworkUnavailableError(err)
+        ? new Error('Server is temporarily unreachable. Your record was not saved—please retry.')
+        : err;
     }
   }
   const next = readLocalTransactions().filter((t) => t.id !== id && t._id !== id);

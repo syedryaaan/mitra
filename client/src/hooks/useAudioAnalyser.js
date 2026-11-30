@@ -1,16 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 
 /**
- * Captures real-time microphone audio amplitude (0..1) and 5 frequency bands
- * strictly while `active` is true, and immediately releases hardware on stop/unmount.
+ * Analyses microphone audio amplitude (0..1) and 5 frequency bands using an
+ * existing shared MediaStream (e.g. from MediaRecorder) without opening a second
+ * competing getUserMedia() hardware capture stream alongside Web Speech API.
  */
-export function useAudioAnalyser(active) {
+export function useAudioAnalyser(active, { mediaStream = null, isSpeechActive = false } = {}) {
   const [audioLevel, setAudioLevel] = useState(0);
   const [bands, setBands] = useState([0.2, 0.3, 0.25, 0.3, 0.2]);
   const [hasAnalyser, setHasAnalyser] = useState(false);
 
   const rafRef = useRef(null);
-  const streamRef = useRef(null);
   const ctxRef = useRef(null);
 
   useEffect(() => {
@@ -20,10 +20,6 @@ export function useAudioAnalyser(active) {
       if (rafRef.current) {
         cancelAnimationFrame(rafRef.current);
         rafRef.current = null;
-      }
-      if (streamRef.current) {
-        streamRef.current.getTracks().forEach((track) => track.stop());
-        streamRef.current = null;
       }
       if (ctxRef.current) {
         ctxRef.current.close().catch(() => {});
@@ -39,29 +35,19 @@ export function useAudioAnalyser(active) {
       return undefined;
     }
 
+    // Only use WebAudio on an already-acquired shared MediaStream so we never race
+    // Chrome's Web Speech API for exclusive microphone hardware access.
     if (
-      typeof navigator === 'undefined' ||
-      !navigator.mediaDevices?.getUserMedia ||
-      typeof window === 'undefined' ||
-      (!window.AudioContext && !window.webkitAudioContext)
+      mediaStream &&
+      typeof window !== 'undefined' &&
+      (window.AudioContext || window.webkitAudioContext)
     ) {
-      return undefined;
-    }
-
-    const startAnalyser = async () => {
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        if (cancelled) {
-          stream.getTracks().forEach((t) => t.stop());
-          return;
-        }
-        streamRef.current = stream;
-
         const AudioCtx = window.AudioContext || window.webkitAudioContext;
         const audioCtx = new AudioCtx();
         ctxRef.current = audioCtx;
 
-        const source = audioCtx.createMediaStreamSource(stream);
+        const source = audioCtx.createMediaStreamSource(mediaStream);
         const analyser = audioCtx.createAnalyser();
         analyser.fftSize = 64;
         analyser.smoothingTimeConstant = 0.75;
@@ -78,35 +64,44 @@ export function useAudioAnalyser(active) {
             sum += dataArray[i];
           }
           const avg = sum / (dataArray.length * 255);
-          const normalized = Math.min(1, avg * 2.4);
-          setAudioLevel(normalized);
+          setAudioLevel(Math.min(1, avg * 2.4));
 
           const step = Math.max(1, Math.floor(dataArray.length / 5));
-          const nextBands = [0, 1, 2, 3, 4].map((idx) =>
-            Math.max(0.18, Math.min(1, (dataArray[idx * step] || 0) / 180))
+          setBands(
+            [0, 1, 2, 3, 4].map((idx) =>
+              Math.max(0.18, Math.min(1, (dataArray[idx * step] || 0) / 180))
+            )
           );
-          setBands(nextBands);
           rafRef.current = requestAnimationFrame(tick);
         };
         rafRef.current = requestAnimationFrame(tick);
+
+        return () => {
+          cancelled = true;
+          cleanup();
+        };
       } catch {
-        // Gracefully fall back if hardware stream cannot be shared with analyser
         setHasAnalyser(false);
       }
-    };
-
-    const startTimer = setTimeout(() => {
-      if (!cancelled) {
-        startAnalyser();
-      }
-    }, 120);
+    }
 
     return () => {
       cancelled = true;
-      clearTimeout(startTimer);
       cleanup();
     };
-  }, [active]);
+  }, [active, mediaStream]);
+
+  // Smooth reactive fallback amplitude when interim speech transcripts arrive
+  useEffect(() => {
+    if (!active || mediaStream) return;
+    if (isSpeechActive) {
+      setAudioLevel(0.65);
+      setBands([0.45, 0.75, 0.9, 0.7, 0.5]);
+    } else {
+      setAudioLevel(0.22);
+      setBands([0.22, 0.34, 0.28, 0.34, 0.22]);
+    }
+  }, [active, mediaStream, isSpeechActive]);
 
   return { audioLevel, bands, hasAnalyser };
 }

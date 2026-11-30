@@ -1,5 +1,5 @@
 import express from 'express';
-import { transactionRepo } from '../config/db.js';
+import { DatabaseUnavailableError, transactionRepo } from '../config/db.js';
 import { validateAndComputeTransaction } from '../utils/calculations.js';
 import { INTENTS, processAssistantTurn, shouldUseGeneralAI } from '../utils/assistantEngine.js';
 import { extractWithConfiguredAI, runSiriAssistantWithAI } from '../services/aiService.js';
@@ -151,7 +151,17 @@ router.post('/assistant', async (req, res, next) => {
     const activeLang = resolved.responseLanguage;
 
     const normalizedFarmerId = String(farmerId || 'default-farmer').trim().slice(0, 80) || 'default-farmer';
-    const dbTransactions = await transactionRepo.list({ farmerId: normalizedFarmerId });
+    let dbTransactions = [];
+    let dbUnavailableErr = null;
+    try {
+      dbTransactions = await transactionRepo.list({ farmerId: normalizedFarmerId });
+    } catch (err) {
+      if (err instanceof DatabaseUnavailableError || err?.statusCode === 503) {
+        dbUnavailableErr = err;
+      } else {
+        throw err;
+      }
+    }
     const allTransactions = [
       ...dbTransactions,
       ...(Array.isArray(demoTransactions) ? demoTransactions.filter((t) => t?.isDemo) : []),
@@ -210,6 +220,14 @@ router.post('/assistant', async (req, res, next) => {
         aiExtracted: aiExtractRes.extracted || aiSiriRes?.extractedSlots || null,
         aiTurn: aiSiriRes,
       });
+    }
+
+    // Never return fake financial figures or claim DB operations work when MongoDB is unavailable
+    const needsLiveDb =
+      turnResult.intent === INTENTS.FINANCIAL_QUERY ||
+      Boolean(turnResult.action?.type);
+    if (needsLiveDb && dbUnavailableErr && !(Array.isArray(demoTransactions) && demoTransactions.some((t) => t?.isDemo) && turnResult.intent === INTENTS.FINANCIAL_QUERY && !turnResult.action?.type)) {
+      throw dbUnavailableErr;
     }
 
     const responseLanguage = turnResult.responseLanguage || activeLang;

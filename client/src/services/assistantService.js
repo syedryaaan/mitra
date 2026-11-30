@@ -1,6 +1,8 @@
 import { processAssistantTurn } from '../../../server/src/utils/assistantEngine';
+import { apiUrl } from '../utils/apiConfig';
 
 function isNetworkUnavailable(err) {
+  if (err?.name === 'AbortError' && err?.isUserCancel) return false;
   return (
     err instanceof TypeError ||
     err?.name === 'AbortError' ||
@@ -12,8 +14,7 @@ function isNetworkUnavailable(err) {
 
 /**
  * Sends a farmer's natural utterance to the backend AI/NLU assistant endpoint,
- * falling back seamlessly to the local contextual engine when offline or in tests,
- * while surfacing explicit 4xx/5xx/503 database or validation errors clearly.
+ * supporting external AbortSignal cancellation and clean offline fallback.
  */
 export async function sendAssistantUtterance({
   utterance,
@@ -26,6 +27,7 @@ export async function sendAssistantUtterance({
   defaultUnit = 'Quintal',
   defaultMandi = 'Local Mandi',
   clientRequestId,
+  signal,
 }) {
   const demoTransactions = transactions.filter((t) => Boolean(t.isDemo));
   const boundedHistory = Array.isArray(conversationHistory)
@@ -37,10 +39,18 @@ export async function sendAssistantUtterance({
 
   try {
     if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+      if (signal?.aborted) {
+        const abortErr = new Error('Request cancelled');
+        abortErr.name = 'AbortError';
+        abortErr.isUserCancel = true;
+        throw abortErr;
+      }
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 12500);
+      const onExternalAbort = () => controller.abort();
+      signal?.addEventListener?.('abort', onExternalAbort, { once: true });
+      const timer = setTimeout(() => controller.abort(), 16000);
       try {
-        const res = await fetch('/api/voice/assistant', {
+        const res = await fetch(apiUrl('/api/voice/assistant'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -71,8 +81,17 @@ export async function sendAssistantUtterance({
               ? 'Service is temporarily unavailable. Please try again.'
               : 'Unable to process request.')
         );
+      } catch (innerErr) {
+        if (signal?.aborted) {
+          const cancelErr = new Error('Request cancelled');
+          cancelErr.name = 'AbortError';
+          cancelErr.isUserCancel = true;
+          throw cancelErr;
+        }
+        throw innerErr;
       } finally {
         clearTimeout(timer);
+        signal?.removeEventListener?.('abort', onExternalAbort);
       }
     }
   } catch (err) {
@@ -102,7 +121,7 @@ export async function sendAssistantUtterance({
   };
 }
 
-export async function transcribeRecordedAudio({ blob, language = 'en', autoDetect = true }) {
+export async function transcribeRecordedAudio({ blob, language = 'en', autoDetect = true, signal }) {
   const base64 = await new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onloadend = () => {
@@ -115,9 +134,11 @@ export async function transcribeRecordedAudio({ blob, language = 'en', autoDetec
   });
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 13000);
+  const onExternalAbort = () => controller.abort();
+  signal?.addEventListener?.('abort', onExternalAbort, { once: true });
+  const timer = setTimeout(() => controller.abort(), 16000);
   try {
-    const res = await fetch('/api/voice/transcribe', {
+    const res = await fetch(apiUrl('/api/voice/transcribe'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -135,5 +156,6 @@ export async function transcribeRecordedAudio({ blob, language = 'en', autoDetec
     return data;
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener?.('abort', onExternalAbort);
   }
 }

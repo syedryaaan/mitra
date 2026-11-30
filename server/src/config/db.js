@@ -10,6 +10,7 @@ const DATA_DIR = path.resolve(__dirname, '../../data');
 const DATA_FILE = path.join(DATA_DIR, 'transactions.json');
 
 let mongoConfigured = false;
+let mongoRequiredMissing = false;
 let listenersAttached = false;
 let lastDbError = null;
 
@@ -51,13 +52,22 @@ function attachConnectionListeners() {
 
 export async function connectDatabase() {
   const mongoUri = process.env.MONGODB_URI;
+  const isProd = process.env.NODE_ENV === 'production';
   if (!mongoUri) {
     mongoConfigured = false;
-    console.log('ℹ️  MONGODB_URI not set. Using local JSON file persistence.');
+    if (isProd) {
+      mongoRequiredMissing = true;
+      lastDbError = 'MONGODB_URI is not configured in production environment.';
+      console.error('❌ MONGODB_URI is missing in production. Persistent storage is disabled.');
+      return { mode: 'mongodb-not-configured', connected: false, error: lastDbError };
+    }
+    mongoRequiredMissing = false;
+    console.log('ℹ️  MONGODB_URI not set. Using local JSON file persistence (development only).');
     await ensureLocalStore();
     return { mode: 'file', connected: true };
   }
 
+  mongoRequiredMissing = false;
   mongoConfigured = true;
   attachConnectionListeners();
 
@@ -89,6 +99,14 @@ export function isMongoConfigured() {
 }
 
 export function getDatabaseStatus() {
+  if (mongoRequiredMissing) {
+    return {
+      mode: 'mongodb-not-configured',
+      healthy: false,
+      readyState: 0,
+      error: 'MONGODB_URI is not configured for production persistence.',
+    };
+  }
   if (!mongoConfigured) {
     return {
       mode: 'local-json-fallback',
@@ -106,6 +124,11 @@ export function getDatabaseStatus() {
 }
 
 function assertStorageAvailable() {
+  if (mongoRequiredMissing) {
+    throw new DatabaseUnavailableError(
+      'Production database (MONGODB_URI) is not configured. Your record was not saved.'
+    );
+  }
   if (mongoConfigured && mongoose.connection.readyState !== 1) {
     throw new DatabaseUnavailableError(
       'Database is temporarily unavailable. Your record was not saved—please retry.'

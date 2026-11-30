@@ -64,7 +64,8 @@ export function createApp() {
   // Scoped CORS policy supporting local Vite, Render, and Vercel deployments
   const rawAllowedOrigins = process.env.ALLOWED_ORIGINS;
   const allowedOrigins = (
-    rawAllowedOrigins || 'http://localhost:5173,http://127.0.0.1:5173,https://*.vercel.app'
+    rawAllowedOrigins ||
+    'http://localhost:5173,http://127.0.0.1:5173,https://mitra-weld.vercel.app,https://*.vercel.app'
   )
     .split(',')
     .map((s) => s.trim())

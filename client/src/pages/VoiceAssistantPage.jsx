@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -30,12 +30,7 @@ import {
   t,
 } from '../i18n/translations';
 import { computeTransactionTotals, formatINR, formatNumberIN } from '../utils/calculations';
-import { useSpeechRecognition } from '../hooks/useSpeechRecognition';
-import { useSpeechSynthesis } from '../hooks/useSpeechSynthesis';
-import { useAudioAnalyser } from '../hooks/useAudioAnalyser';
-import { sendAssistantUtterance } from '../services/assistantService';
-import { extractWakePhrase } from '../../../server/src/utils/assistantEngine';
-import { say12 } from '../../../server/src/utils/i18nReplies';
+import { useVoiceController } from '../hooks/useVoiceController';
 import { VoiceOrb } from '../components/VoiceOrb';
 import { Logo } from '../components/Logo';
 import { ManualEntryModal } from '../components/ManualEntryModal';
@@ -111,39 +106,45 @@ export function VoiceAssistantPage() {
 
   const navigate = useNavigate();
 
-  const [messages, setMessages] = useState([]); // { id, role: 'user'|'assistant', text, cards? }
-  const [detectedLang, setDetectedLang] = useState(null);
-  const [conversationState, setConversationState] = useState({
-    draft: {
-      active: false,
-      cropName: null,
-      quantity: null,
-      unit: profile?.defaultUnit || 'Quintal',
-      pricePerUnit: null,
-      transportCharge: 0,
-      mandiFee: 0,
-      hammaliCharge: 0,
-      otherDeduction: 0,
-      deductionsAsked: false,
-      paymentAnswered: false,
-      paymentStatus: 'Pending',
-      amountReceived: 0,
-      manualAmountOverride: false,
-      mandiName: profile?.defaultMandi || 'Local Mandi',
-    },
-    pendingSlot: null,
-    lastModifiedField: null,
-    pendingConfirmation: null,
-  });
-
-  const [isThinking, setIsThinking] = useState(false);
-  const [wakePhase, setWakePhase] = useState('off'); // 'off' | 'waiting_wake' | 'awaiting_command'
   const [textInput, setTextInput] = useState('');
   const [editingMessageId, setEditingMessageId] = useState(null);
   const [editingMessageText, setEditingMessageText] = useState('');
   const [manualModalOpen, setManualModalOpen] = useState(false);
-  const [resultCards, setResultCards] = useState([]);
-  const [assistantBanner, setAssistantBanner] = useState('');
+
+  const {
+    botState,
+    speech,
+    synth,
+    analyser,
+    messages,
+    setMessages,
+    detectedLang,
+    conversationState,
+    resultCards,
+    setResultCards,
+    assistantBanner,
+    isThinking,
+    submitUtterance: handleUtterance,
+    handleOrbClick,
+    handleInterrupt,
+    handleToggleWakeWord,
+    cancelAllVoiceActivity,
+    resetDraft: handleCancelDraft,
+    clearConversation,
+  } = useVoiceController({
+    language,
+    autoDetectLanguage,
+    selectLanguage,
+    ttsEnabled,
+    ttsRate,
+    updateTtsRate,
+    ttsVoiceURI,
+    wakeWordEnabled,
+    toggleWakeWord,
+    profile,
+    transactions,
+    syncAssistantAction,
+  });
 
   const {
     status: micStatus,
@@ -151,54 +152,26 @@ export function VoiceAssistantPage() {
     speechProvider,
     speechLangCode,
     interimTranscript,
-    transcript: recognizedTranscript,
     errorCode: micErrorCode,
-    startListening,
     stopListening,
-    cancelListening,
-    reset: resetSpeech,
-  } = useSpeechRecognition({ lang: language, autoDetect: autoDetectLanguage });
+  } = speech;
 
   const {
     isSupported: ttsSupported,
     hasMatchingVoice,
     matchedVoice,
     status: ttsStatus,
+    errorCode: ttsErrorCode,
     autoplayBlocked,
+    unlock: unlockTTS,
     speak,
     pause: pauseTTS,
     resume: resumeTTS,
     stop: stopTTS,
-  } = useSpeechSynthesis({
-    lang: language,
-    enabled: ttsEnabled,
-    rate: ttsRate,
-    voiceURI: ttsVoiceURI,
-  });
+  } = synth;
 
-  // Real microphone RMS audio level strictly while actively listening
-  const { audioLevel, bands, hasAnalyser } = useAudioAnalyser(micStatus === 'listening');
-
-  const lastAutoProcessedRef = useRef('');
-  const prevTtsStatusRef = useRef(ttsStatus);
-  const prevThinkingRef = useRef(isThinking);
-  const inFlightRef = useRef(false);
-  const wakeRetryCountRef = useRef(0);
-  const wakePhaseRef = useRef(wakePhase);
+  const { audioLevel, bands, hasAnalyser } = analyser;
   const chatEndRef = useRef(null);
-
-  useEffect(() => {
-    wakePhaseRef.current = wakePhase;
-  }, [wakePhase]);
-
-  useEffect(() => {
-    if (!wakeWordEnabled) {
-      setWakePhase('off');
-      wakeRetryCountRef.current = 0;
-    } else if (wakePhaseRef.current === 'off') {
-      setWakePhase('waiting_wake');
-    }
-  }, [wakeWordEnabled]);
 
   const langInfo = LANGUAGES.find((l) => l.code === language) || LANGUAGES[0];
   const latestAssistantMsg = [...messages].reverse().find((m) => m.role === 'assistant');
@@ -227,307 +200,17 @@ export function VoiceAssistantPage() {
     });
   }, [draft]);
 
-  const handleUtterance = useCallback(
-    async (rawText, { fromMic = false } = {}) => {
-      const clean = String(rawText || '').trim();
-      if (!clean || inFlightRef.current) return;
-
-      inFlightRef.current = true;
-      stopTTS();
-      setAssistantBanner('');
-      setIsThinking(true);
-
-      const reqId = `asst-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
-      const userMsgId = `u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      setMessages((prev) => [...prev, { id: userMsgId, role: 'user', text: clean }]);
-
-      try {
-        const res = await sendAssistantUtterance({
-          utterance: clean,
-          language,
-          autoDetect: autoDetectLanguage,
-          farmerId:
-            profile?.farmerId && profile.farmerId !== 'demo-farmer'
-              ? profile.farmerId
-              : 'default-farmer',
-          conversationState,
-          conversationHistory: messages,
-          transactions,
-          defaultUnit: profile?.defaultUnit || 'Quintal',
-          defaultMandi: profile?.defaultMandi || 'Local Mandi',
-          clientRequestId: reqId,
-        });
-
-        setConversationState(res.nextState);
-        setResultCards(Array.isArray(res.cards) ? res.cards : []);
-        const replyLang = res.responseLanguage || language;
-        if (res.detectedLanguage) {
-          setDetectedLang(res.detectedLanguage);
-        }
-
-        if (res.action) {
-          await syncAssistantAction(res.action, res.executedResult);
-        }
-
-        const assistantMsg = {
-          id: `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          role: 'assistant',
-          text: res.reply,
-          cards: res.cards || [],
-        };
-        setMessages((prev) => [...prev, assistantMsg]);
-
-        const cAction = res.clientAction;
-        if (cAction?.type === 'STOP_SPEAKING') {
-          stopTTS();
-        } else if (cAction?.type === 'SET_LANGUAGE' && cAction.language) {
-          selectLanguage(cAction.language);
-          if (ttsEnabled) {
-            speak(res.reply, { force: true, customLang: cAction.language });
-          }
-        } else if (cAction?.type === 'SET_TTS_RATE' && Number.isFinite(cAction.rate)) {
-          updateTtsRate(cAction.rate);
-          if (ttsEnabled) {
-            speak(res.reply, { force: true, customRate: cAction.rate });
-          }
-        } else if (ttsEnabled) {
-          speak(res.reply, { force: fromMic, customLang: replyLang });
-        }
-      } catch (err) {
-        const errMsg = err?.message || 'Unable to process request right now.';
-        setAssistantBanner(errMsg);
-        setMessages((prev) => [
-          ...prev,
-          { id: `e-${Date.now()}`, role: 'assistant', text: errMsg },
-        ]);
-        if (ttsEnabled) {
-          speak(errMsg);
-        }
-      } finally {
-        inFlightRef.current = false;
-        setIsThinking(false);
-        if (fromMic) {
-          resetSpeech();
-          lastAutoProcessedRef.current = '';
-        }
-      }
-    },
-    [
-      autoDetectLanguage,
-      conversationState,
-      language,
-      messages,
-      profile,
-      resetSpeech,
-      selectLanguage,
-      speak,
-      stopTTS,
-      syncAssistantAction,
-      transactions,
-      ttsEnabled,
-      updateTtsRate,
-    ]
-  );
-
-  // Live "Hey Mitra" wake-word scan during WAKE_WORD_LISTENING phase
-  useEffect(() => {
-    if (!wakeWordEnabled || wakePhase !== 'waiting_wake' || micStatus !== 'listening') return;
-    const sample = interimTranscript.trim();
-    if (!sample) return;
-    const info = extractWakePhrase(sample);
-    if (info.woken && !info.stripped) {
-      // Bare wake phrase detected ("Hey Mitra") -> short acknowledgement then switch to command LISTENING
-      wakeRetryCountRef.current = 0;
-      setWakePhase('awaiting_command');
-      cancelListening();
-      if (ttsEnabled) {
-        speak(say12(language, 'wakeAckShort'), { force: true });
-      } else {
-        setTimeout(() => startListening(), 180);
-      }
-    }
-  }, [wakeWordEnabled, wakePhase, micStatus, interimTranscript, cancelListening, ttsEnabled, speak, language, startListening]);
-
-  // Process finalized microphone speech (handles both wake-word and normal commands)
-  useEffect(() => {
-    if (
-      micStatus === 'success' &&
-      recognizedTranscript.trim() &&
-      recognizedTranscript !== lastAutoProcessedRef.current
-    ) {
-      lastAutoProcessedRef.current = recognizedTranscript;
-      wakeRetryCountRef.current = 0;
-
-      if (wakeWordEnabled && wakePhase === 'waiting_wake') {
-        const info = extractWakePhrase(recognizedTranscript);
-        if (!info.woken) {
-          // Speech didn't include "Hey Mitra" in wake mode -> ignore silently and keep waiting bounded
-          resetSpeech();
-          lastAutoProcessedRef.current = '';
-          return;
-        }
-        if (!info.stripped) {
-          setWakePhase('awaiting_command');
-          resetSpeech();
-          lastAutoProcessedRef.current = '';
-          if (ttsEnabled) {
-            speak(say12(language, 'wakeAckShort'), { force: true });
-          } else {
-            setTimeout(() => startListening(), 180);
-          }
-          return;
-        }
-        setWakePhase('waiting_wake');
-        handleUtterance(info.stripped, { fromMic: true });
-        return;
-      }
-
-      if (wakeWordEnabled && wakePhase === 'awaiting_command') {
-        setWakePhase('waiting_wake');
-      }
-      handleUtterance(recognizedTranscript, { fromMic: true });
-    }
-  }, [
-    micStatus,
-    recognizedTranscript,
-    wakeWordEnabled,
-    wakePhase,
-    handleUtterance,
-    resetSpeech,
-    ttsEnabled,
-    speak,
-    language,
-    startListening,
-  ]);
-
-  // Hands-free / Hey Mitra Wake-Word loop with bounded retries (no infinite loops!)
-  useEffect(() => {
-    const wasSpeaking = prevTtsStatusRef.current === 'speaking';
-    const wasThinking = prevThinkingRef.current === true;
-    prevTtsStatusRef.current = ttsStatus;
-    prevThinkingRef.current = isThinking;
-
-    if (!wakeWordEnabled || !speechSupported || isThinking) return undefined;
-
-    // 1. After waking with bare "Hey Mitra" + short acknowledgement finishes speaking -> start command listening
-    if (wakePhase === 'awaiting_command' && wasSpeaking && ttsStatus === 'idle' && micStatus === 'idle') {
-      const tmr = setTimeout(() => startListening(), 220);
-      return () => clearTimeout(tmr);
-    }
-
-    // 2. Bounded recovery on empty silence/no-speech in waiting_wake mode (stops on permission/hardware/network errors)
-    if (wakePhase === 'waiting_wake' && micStatus === 'error') {
-      if (micErrorCode === 'no-speech' || micErrorCode === 'timeout') {
-        if (wakeRetryCountRef.current < 4) {
-          wakeRetryCountRef.current += 1;
-          const tmr = setTimeout(() => startListening(), 420);
-          return () => clearTimeout(tmr);
-        }
-      }
-      toggleWakeWord(false);
-      setWakePhase('off');
-      return undefined;
-    }
-
-    // 3. After answering (TTS ends or muted thinking ends) -> return to waiting_wake cleanly
-    const readyAfterReply =
-      (ttsEnabled && wasSpeaking && ttsStatus === 'idle') ||
-      ((!ttsEnabled || !ttsSupported) && wasThinking && !isThinking);
-
-    if (wakePhase === 'waiting_wake' && readyAfterReply && micStatus === 'idle') {
-      const tmr = setTimeout(() => startListening(), 320);
-      return () => clearTimeout(tmr);
-    }
-
-    return undefined;
-  }, [
-    wakeWordEnabled,
-    wakePhase,
-    speechSupported,
-    isThinking,
-    ttsEnabled,
-    ttsSupported,
-    ttsStatus,
-    micStatus,
-    micErrorCode,
-    startListening,
-    toggleWakeWord,
-  ]);
-
-  // Explicit 6-state Voice Bot State Machine:
-  // IDLE | WAKE_WORD_LISTENING | LISTENING | PROCESSING | SPEAKING | ERROR
-  const botState = useMemo(() => {
-    if (micStatus === 'error' && !wakeWordEnabled) return 'ERROR';
-    if (isThinking || micStatus === 'processing') return 'PROCESSING';
-    if (ttsStatus === 'speaking') return 'SPEAKING';
-    if (micStatus === 'listening' || micStatus === 'requesting_permission') {
-      return wakeWordEnabled && wakePhase === 'waiting_wake'
-        ? 'WAKE_WORD_LISTENING'
-        : 'LISTENING';
-    }
-    if (micStatus === 'error') return 'ERROR';
-    return wakeWordEnabled && wakePhase === 'waiting_wake' ? 'WAKE_WORD_LISTENING' : 'IDLE';
-  }, [micStatus, isThinking, ttsStatus, wakeWordEnabled, wakePhase]);
-
   const orbState = useMemo(() => {
     if (micStatus === 'requesting_permission') return 'requesting';
     if (micStatus === 'listening') return 'listening';
     if (isThinking || micStatus === 'processing') return 'thinking';
+    if (micStatus === 'error' || Boolean(assistantBanner)) return 'error';
     if (ttsStatus === 'speaking') return 'speaking';
-    if (micStatus === 'error') return 'error';
     return 'idle';
-  }, [micStatus, isThinking, ttsStatus]);
-
-  const handleOrbClick = () => {
-    setAssistantBanner('');
-    // Interrupt assistant immediately if speaking!
-    if (ttsStatus === 'speaking' || ttsStatus === 'paused') {
-      stopTTS();
-      if (wakeWordEnabled) setWakePhase('awaiting_command');
-      if (speechSupported) {
-        startListening();
-      }
-      return;
-    }
-    if (micStatus === 'listening') {
-      stopListening();
-      return;
-    }
-    if (micStatus === 'requesting_permission' || isThinking) {
-      return;
-    }
-    if (wakeWordEnabled) setWakePhase('awaiting_command');
-    startListening();
-  };
-
-  const handleInterrupt = () => {
-    stopTTS();
-    if (micStatus === 'listening') {
-      stopListening();
-    } else if (speechSupported) {
-      if (wakeWordEnabled) setWakePhase('awaiting_command');
-      startListening();
-    }
-  };
-
-  const handleToggleWakeWord = () => {
-    if (wakeWordEnabled) {
-      toggleWakeWord(false);
-      setWakePhase('off');
-      wakeRetryCountRef.current = 0;
-      cancelListening();
-      stopTTS();
-    } else {
-      toggleWakeWord(true);
-      wakeRetryCountRef.current = 0;
-      setWakePhase('waiting_wake');
-      if (speechSupported) {
-        startListening();
-      }
-    }
-  };
+  }, [micStatus, isThinking, assistantBanner, ttsStatus]);
 
   const handleStartGreeting = () => {
+    unlockTTS();
     const greet = t(language, 'assistantGreeting');
     if (messages.length === 0) {
       setMessages([{ id: `a-greet-${Date.now()}`, role: 'assistant', text: greet }]);
@@ -540,29 +223,6 @@ export function VoiceAssistantPage() {
   const handleConfirmDraftSave = async () => {
     if (!draft?.active || !draftMetrics) return;
     await handleUtterance(language === 'hi' ? 'हाँ सेव कर दो' : language === 'te' ? 'అవును సేవ్ చేయండి' : 'yes confirm and save');
-  };
-
-  const handleCancelDraft = () => {
-    setConversationState((prev) => ({
-      ...prev,
-      draft: {
-        ...prev.draft,
-        active: false,
-        cropName: null,
-        quantity: null,
-        pricePerUnit: null,
-        transportCharge: 0,
-        mandiFee: 0,
-        hammaliCharge: 0,
-        otherDeduction: 0,
-        deductionsAsked: false,
-        paymentAnswered: false,
-        amountReceived: 0,
-        manualAmountOverride: false,
-      },
-      pendingSlot: null,
-      lastModifiedField: null,
-    }));
   };
 
   const handleManualSave = async (data) => {
@@ -601,8 +261,7 @@ export function VoiceAssistantPage() {
             <button
               type="button"
               onClick={() => {
-                cancelListening();
-                stopTTS();
+                cancelAllVoiceActivity({ keepWakeWord: true });
                 navigate('/dashboard');
               }}
               className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition"
@@ -694,8 +353,7 @@ export function VoiceAssistantPage() {
             <button
               type="button"
               onClick={() => {
-                cancelListening();
-                stopTTS();
+                cancelAllVoiceActivity({ keepWakeWord: true });
                 navigate('/profile');
               }}
               className="p-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-white"
@@ -800,6 +458,8 @@ export function VoiceAssistantPage() {
                 ? t(language, 'listening')
                 : orbState === 'thinking'
                 ? t(language, 'assistantThinking')
+                : botState === 'ERROR' || orbState === 'error'
+                ? assistantBanner || mapMicErrorText(language, micErrorCode)
                 : orbState === 'speaking'
                 ? t(language, 'speakingNow')
                 : t(language, 'assistantTapOrSay')}
@@ -875,7 +535,7 @@ export function VoiceAssistantPage() {
                 </button>
               )}
 
-              {latestAssistantMsg && ttsStatus === 'idle' && (
+              {latestAssistantMsg && (ttsStatus === 'idle' || ttsStatus === 'error') && (
                 <button
                   type="button"
                   onClick={() => speak(latestAssistantMsg.text, { force: true })}
@@ -889,7 +549,7 @@ export function VoiceAssistantPage() {
           </div>
 
           {/* Error Banner */}
-          {(micStatus === 'error' || assistantBanner || autoplayBlocked) && (
+          {(micStatus === 'error' || assistantBanner || autoplayBlocked || (ttsStatus === 'error' && ttsErrorCode)) && (
             <div
               role="alert"
               className="w-full rounded-2xl bg-rose-950/70 border border-rose-400/50 p-4 text-sm text-rose-100 space-y-2"
@@ -899,7 +559,11 @@ export function VoiceAssistantPage() {
                 <p className="font-semibold">
                   {autoplayBlocked
                     ? t(language, 'autoplayBlockedMsg')
-                    : assistantBanner || mapMicErrorText(language, micErrorCode)}
+                    : assistantBanner
+                    ? assistantBanner
+                    : micStatus === 'error'
+                    ? mapMicErrorText(language, micErrorCode)
+                    : `Voice playback unavailable (${ttsErrorCode}). Answer text is displayed below.`}
                 </p>
               </div>
               <div className="flex flex-wrap gap-2 pl-7">
@@ -1045,11 +709,13 @@ export function VoiceAssistantPage() {
           {/* Type Input & Quick Natural Suggestions */}
           <div className="w-full space-y-3">
             <form
-              onSubmit={(e) => {
+              onSubmit={async (e) => {
                 e.preventDefault();
-                if (textInput.trim()) {
-                  handleUtterance(textInput);
-                  setTextInput('');
+                const trimmed = textInput.trim();
+                if (trimmed) {
+                  unlockTTS();
+                  const ok = await handleUtterance(trimmed);
+                  if (ok) setTextInput('');
                 }
               }}
               className="flex gap-2"
@@ -1081,7 +747,10 @@ export function VoiceAssistantPage() {
                   <button
                     key={chip}
                     type="button"
-                    onClick={() => handleUtterance(chip)}
+                    onClick={() => {
+                      unlockTTS();
+                      handleUtterance(chip);
+                    }}
                     className="text-xs font-semibold px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 border border-white/15 text-green-100 transition text-left"
                   >
                     “{chip}”
@@ -1119,12 +788,7 @@ export function VoiceAssistantPage() {
             {messages.length > 0 && (
               <button
                 type="button"
-                onClick={() => {
-                  stopTTS();
-                  setMessages([]);
-                  setResultCards([]);
-                  handleCancelDraft();
-                }}
+                onClick={clearConversation}
                 className="text-xs font-bold text-rose-200 hover:text-white inline-flex items-center gap-1"
               >
                 <Trash2 className="w-3.5 h-3.5" />

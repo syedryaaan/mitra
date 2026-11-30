@@ -1,4 +1,5 @@
 import { LANGUAGES } from '../i18n/translations';
+import { apiUrl } from '../utils/apiConfig';
 
 export function getSpeechLangCode(lang) {
   return LANGUAGES.find((l) => l.code === lang)?.speechCode || 'en-IN';
@@ -88,11 +89,89 @@ export function hasVoiceForLanguage(lang = 'en') {
   return Boolean(selectBestVoice(lang));
 }
 
-function isMacOSBrowser() {
-  if (typeof navigator === 'undefined') return false;
-  const ua = navigator.userAgent || '';
-  if (/jsdom/i.test(ua)) return false;
-  return /mac/i.test(navigator.platform || ua);
+function isDevEnv() {
+  try {
+    return Boolean(typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.DEV);
+  } catch {
+    return false;
+  }
+}
+
+function ttsLog(event, details = {}) {
+  if (!isDevEnv()) return;
+  try {
+    console.debug(`[MandiMitra TTS] ${event}`, details);
+  } catch {
+    // ignore console errors
+  }
+}
+
+export function sanitizeTextForSpeech(text) {
+  const raw = String(text || '').trim();
+  if (!raw) return '';
+
+  // Never speak raw JSON payloads
+  if ((raw.startsWith('{') && raw.endsWith('}')) || (raw.startsWith('[') && raw.endsWith(']'))) {
+    try {
+      JSON.parse(raw);
+      return '';
+    } catch {
+      // not valid JSON; continue
+    }
+  }
+
+  // Never speak internal JS/HTTP stack traces or error codes
+  if (/(\bat\s+\S+\s+\(.*:\d+:\d+\)|^(SyntaxError|TypeError|ReferenceError|RangeError):)/m.test(raw)) {
+    return '';
+  }
+
+  // Strip simple markdown formatting so responses sound natural
+  return raw
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/\*([^*]+)\*/g, '$1')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isJsdomEnv() {
+  return typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent || '');
+}
+
+function isDevDiagnosticsEnabled() {
+  return (
+    typeof import.meta !== 'undefined' &&
+    Boolean(import.meta.env?.DEV) &&
+    !(typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent || ''))
+  );
+}
+
+function logTTS(level, event, details = {}) {
+  if (!isDevDiagnosticsEnabled()) return;
+  const fn = console[level] || console.debug;
+  fn(`[MandiMitra TTS] ${event}`, details);
+}
+
+/**
+ * Ensures text passed to TTS is non-empty and not raw JSON/internal payload.
+ */
+export function sanitizeSpeakableText(text) {
+  const clean = String(text || '').trim();
+  if (!clean) return '';
+  if (
+    (clean.startsWith('{') && clean.endsWith('}')) ||
+    (clean.startsWith('[') && clean.endsWith(']'))
+  ) {
+    try {
+      JSON.parse(clean);
+      return '';
+    } catch {
+      // Not valid JSON; allow natural text containing brackets
+    }
+  }
+  return clean.replace(/\s+/g, ' ').trim();
 }
 
 function splitSpeechChunks(text, maxLen = 220) {
@@ -116,14 +195,46 @@ function splitSpeechChunks(text, maxLen = 220) {
 class SpeechServiceManager {
   constructor() {
     this.pendingTimer = null;
+    this.keepAliveTimer = null;
     this.activeUtterance = null;
     this.activeAudio = null;
+    this.unlocked = false;
+    this.speechGeneration = 0;
+  }
+
+  /**
+   * Unlock browser speech synthesis from a genuine user gesture (click/tap/submit)
+   * so async AI responses arriving after network fetch are allowed to speak in Chrome.
+   */
+  unlock() {
+    if (!isWebSpeechSynthesisSupported()) return;
+    const synth = window.speechSynthesis;
+    try {
+      getAvailableVoices();
+      if (synth.paused) {
+        synth.resume();
+      }
+      if (!this.unlocked && !isJsdomEnv() && !synth.speaking && !synth.pending) {
+        const primer = new window.SpeechSynthesisUtterance('');
+        primer.volume = 0;
+        primer.rate = 1;
+        synth.speak(primer);
+        this.unlocked = true;
+        ttsLog('unlocked', { voicesCount: getAvailableVoices().length });
+      }
+    } catch (err) {
+      ttsLog('unlock-warning', { message: err?.message });
+    }
   }
 
   clearPending() {
     if (this.pendingTimer) {
       clearTimeout(this.pendingTimer);
       this.pendingTimer = null;
+    }
+    if (this.keepAliveTimer) {
+      clearInterval(this.keepAliveTimer);
+      this.keepAliveTimer = null;
     }
   }
 
@@ -145,6 +256,7 @@ class SpeechServiceManager {
   }
 
   stop() {
+    this.speechGeneration += 1;
     this.clearPending();
     this.stopAudioElement();
 
@@ -206,27 +318,57 @@ class SpeechServiceManager {
     return false;
   }
 
-  speakWithBackendAudio(text, { lang, rate, onStart, onEnd, onPause, onResume, onError }) {
+  speakWithBackendAudio(
+    text,
+    { lang, rate, voiceURI = '', generation = this.speechGeneration, onStart, onEnd, onPause, onResume, onError }
+  ) {
+    if (generation !== this.speechGeneration) return false;
     if (typeof window === 'undefined' || typeof window.Audio !== 'function') {
       return false;
     }
-    if (typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent || '')) {
+    if (isJsdomEnv()) {
       return false;
     }
 
-    const url = `/api/voice/tts?lang=${encodeURIComponent(lang)}&rate=${encodeURIComponent(
-      rate
-    )}&text=${encodeURIComponent(text)}`;
+    const url = apiUrl(
+      `/api/voice/tts?lang=${encodeURIComponent(lang)}&rate=${encodeURIComponent(
+        rate
+      )}&text=${encodeURIComponent(text)}`
+    );
+
+    ttsLog('backend-tts-attempt', { lang, textLength: text.length });
 
     try {
       const audio = new window.Audio(url);
       this.activeAudio = audio;
       let startedOnce = false;
+      let fallbackTriggered = false;
+
+      const fallbackOnce = (reason) => {
+        if (fallbackTriggered || generation !== this.speechGeneration) return;
+        fallbackTriggered = true;
+        if (this.activeAudio === audio) {
+          this.activeAudio = null;
+        }
+        ttsLog('backend-tts-fallback-to-webspeech', { lang, reason });
+        this.speakWithWebSpeech(text, {
+          lang,
+          rate,
+          voiceURI,
+          generation,
+          onStart,
+          onEnd,
+          onPause,
+          onResume,
+          onError,
+        });
+      };
 
       audio.onplay = () => {
-        if (this.activeAudio !== audio) return;
+        if (this.activeAudio !== audio || fallbackTriggered || generation !== this.speechGeneration) return;
         if (!startedOnce) {
           startedOnce = true;
+          ttsLog('speech-started', { provider: 'backend-audio', lang });
           onStart?.();
         } else {
           onResume?.();
@@ -234,6 +376,7 @@ class SpeechServiceManager {
       };
 
       audio.onpause = () => {
+        if (generation !== this.speechGeneration) return;
         if (this.activeAudio === audio && !audio.ended) {
           onPause?.();
         }
@@ -243,35 +386,33 @@ class SpeechServiceManager {
         if (this.activeAudio === audio) {
           this.activeAudio = null;
         }
-        onEnd?.();
+        if (!fallbackTriggered && generation === this.speechGeneration) {
+          ttsLog('speech-completed', { provider: 'backend-audio', lang });
+          onEnd?.();
+        }
       };
 
       audio.onerror = () => {
-        if (this.activeAudio === audio) {
-          this.activeAudio = null;
-        }
-        // Fall back to Web Speech API if backend audio route is unavailable
-        this.speakWithWebSpeech(text, { lang, rate, onStart, onEnd, onPause, onResume, onError });
+        fallbackOnce('audio-error');
       };
 
       const playPromise = audio.play();
       if (playPromise && typeof playPromise.catch === 'function') {
         playPromise.catch((err) => {
-          if (this.activeAudio === audio) {
-            this.activeAudio = null;
-          }
+          if (generation !== this.speechGeneration) return;
           if (err?.name === 'NotAllowedError') {
-            onError?.('not-allowed');
+            if (isWebSpeechSynthesisSupported()) {
+              fallbackOnce('audio-not-allowed');
+            } else {
+              fallbackTriggered = true;
+              if (this.activeAudio === audio) {
+                this.activeAudio = null;
+              }
+              ttsLog('speech-error', { provider: 'backend-audio', error: 'not-allowed' });
+              onError?.('not-allowed');
+            }
           } else {
-            this.speakWithWebSpeech(text, {
-              lang,
-              rate,
-              onStart,
-              onEnd,
-              onPause,
-              onResume,
-              onError,
-            });
+            fallbackOnce(err?.name || 'play-rejected');
           }
         });
       }
@@ -283,15 +424,31 @@ class SpeechServiceManager {
 
   speakWithWebSpeech(
     text,
-    { lang = 'en', rate = 0.95, pitch = 1, voiceURI = '', onStart, onEnd, onPause, onResume, onError }
+    {
+      lang = 'en',
+      rate = 0.95,
+      pitch = 1,
+      voiceURI = '',
+      generation = this.speechGeneration,
+      onStart,
+      onEnd,
+      onPause,
+      onResume,
+      onError,
+    }
   ) {
+    if (generation !== this.speechGeneration) return false;
     if (!isWebSpeechSynthesisSupported()) {
+      ttsLog('speech-error', { provider: 'web-speech', error: 'unsupported' });
       onError?.('unsupported');
       return false;
     }
 
     const synth = window.speechSynthesis;
     const needsCancelDelay = Boolean(synth.speaking || synth.pending);
+
+    this.clearPending();
+    this.stopAudioElement();
 
     if (this.activeUtterance) {
       this.activeUtterance.onstart = null;
@@ -302,20 +459,33 @@ class SpeechServiceManager {
       this.activeUtterance = null;
     }
     try {
-      synth.cancel();
+      if (needsCancelDelay) {
+        synth.cancel();
+      }
       if (synth.paused) synth.resume();
     } catch {
       // ignore
     }
 
     const startUtterance = () => {
+      if (generation !== this.speechGeneration) return;
       try {
         const chunks = splitSpeechChunks(String(text));
         const targetLang = getSpeechLangCode(lang);
         const matchedVoice = selectBestVoice(lang, voiceURI);
         let idx = 0;
 
+        ttsLog('voice-selected', {
+          lang,
+          targetLang,
+          voiceName: matchedVoice?.name || 'browser-default',
+          voiceLang: matchedVoice?.lang || targetLang,
+          localService: matchedVoice?.localService ?? null,
+          chunks: chunks.length,
+        });
+
         const speakChunk = () => {
+          if (generation !== this.speechGeneration) return;
           const utterance = new window.SpeechSynthesisUtterance(chunks[idx]);
           utterance.lang = targetLang;
           utterance.rate = Number.isFinite(Number(rate)) ? Number(rate) : 0.95;
@@ -327,28 +497,51 @@ class SpeechServiceManager {
           }
 
           utterance.onstart = () => {
-            if (idx === 0) onStart?.();
+            if (generation !== this.speechGeneration || this.activeUtterance !== utterance) return;
+            if (idx === 0) {
+              ttsLog('speech-started', { provider: 'web-speech', lang: utterance.lang });
+              onStart?.();
+              if (!this.keepAliveTimer && typeof synth.pause === 'function' && typeof synth.resume === 'function') {
+                this.keepAliveTimer = setInterval(() => {
+                  if (generation !== this.speechGeneration) return;
+                  if (synth.speaking && !synth.paused) {
+                    synth.pause();
+                    synth.resume();
+                  }
+                }, 10000);
+              }
+            }
           };
-          utterance.onpause = () => onPause?.();
-          utterance.onresume = () => onResume?.();
+          utterance.onpause = () => {
+            if (generation === this.speechGeneration && this.activeUtterance === utterance) onPause?.();
+          };
+          utterance.onresume = () => {
+            if (generation === this.speechGeneration && this.activeUtterance === utterance) onResume?.();
+          };
           utterance.onend = () => {
-            if (this.activeUtterance !== utterance) return;
+            if (generation !== this.speechGeneration || this.activeUtterance !== utterance) return;
             idx += 1;
             if (idx < chunks.length) {
               speakChunk();
             } else {
+              this.clearPending();
               this.activeUtterance = null;
+              ttsLog('speech-completed', { provider: 'web-speech', lang: utterance.lang });
               onEnd?.();
             }
           };
           utterance.onerror = (event) => {
+            const code = event?.error || 'synthesis-failed';
             if (this.activeUtterance === utterance) {
+              this.clearPending();
               this.activeUtterance = null;
             }
-            const code = event?.error || 'synthesis-failed';
+            if (generation !== this.speechGeneration) return;
             if (code === 'canceled' || code === 'interrupted') {
+              ttsLog('speech-canceled', { code });
               return;
             }
+            ttsLog('speech-error', { provider: 'web-speech', error: code, lang: utterance.lang });
             onError?.(code);
           };
 
@@ -358,8 +551,10 @@ class SpeechServiceManager {
 
         speakChunk();
       } catch (err) {
-        console.warn('speechSynthesis.speak error:', err);
-        onError?.('synthesis-failed');
+        ttsLog('speech-error', { provider: 'web-speech', error: err?.message || 'synthesis-failed' });
+        if (generation === this.speechGeneration) {
+          onError?.('synthesis-failed');
+        }
       }
     };
 
@@ -367,7 +562,7 @@ class SpeechServiceManager {
       this.pendingTimer = setTimeout(() => {
         this.pendingTimer = null;
         startUtterance();
-      }, 45);
+      }, 60);
     } else {
       startUtterance();
     }
@@ -388,22 +583,35 @@ class SpeechServiceManager {
       onError,
     } = {}
   ) {
-    if (!text || !String(text).trim()) return false;
+    const speakable = sanitizeTextForSpeech(text);
+    if (!speakable) {
+      ttsLog('tts-skipped-empty-or-non-speakable', { lang });
+      return false;
+    }
 
-    this.stop();
+    ttsLog('tts-invoked', { lang, textLength: speakable.length });
+    this.speechGeneration += 1;
+    const generation = this.speechGeneration;
 
     const matchedVoice = selectBestVoice(lang, voiceURI);
     const online = typeof navigator === 'undefined' || navigator.onLine !== false;
-    const isJsdom = typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent || '');
-    const shouldUseBackendTTS =
+    const isJsdom = isJsdomEnv();
+
+    // Use Web Speech API whenever supported and either a matching voice exists or language is English.
+    // Only try backend /api/voice/tts first when Web Speech lacks a voice for a regional language or is unsupported.
+    const shouldTryBackendFirst =
       !isJsdom &&
       online &&
-      (!matchedVoice || (isMacOSBrowser() && matchedVoice.localService === true));
+      (!isWebSpeechSynthesisSupported() || (!matchedVoice && lang !== 'en'));
 
-    if (shouldUseBackendTTS) {
-      const startedBackend = this.speakWithBackendAudio(String(text), {
+    if (shouldTryBackendFirst) {
+      this.stopAudioElement();
+      this.clearPending();
+      const startedBackend = this.speakWithBackendAudio(speakable, {
         lang,
         rate,
+        voiceURI,
+        generation,
         onStart,
         onEnd,
         onPause,
@@ -413,11 +621,12 @@ class SpeechServiceManager {
       if (startedBackend) return true;
     }
 
-    return this.speakWithWebSpeech(String(text), {
+    return this.speakWithWebSpeech(speakable, {
       lang,
       rate,
       pitch,
       voiceURI,
+      generation,
       onStart,
       onEnd,
       onPause,

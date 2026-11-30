@@ -126,6 +126,7 @@ export function VoiceRecordPage() {
     status: ttsStatus,
     autoplayBlocked,
     setAutoplayBlocked,
+    unlock: unlockTTS,
     speak,
     pause: pauseTTS,
     resume: resumeTTS,
@@ -208,6 +209,7 @@ export function VoiceRecordPage() {
   }, [stopTTS]);
 
   const handleStartAssistant = () => {
+    unlockTTS();
     lastAutoSpokenRef.current = `${step}:${language}:${currentPrompt}`;
     setAssistantStarted(true);
     setAutoplayBlocked(false);
@@ -271,6 +273,7 @@ export function VoiceRecordPage() {
   };
 
   const processTranscript = async (text) => {
+    if (isExtracting) return;
     const cleanText = String(text || '').trim();
     if (!cleanText) {
       const msg = t(language, 'errNoise');

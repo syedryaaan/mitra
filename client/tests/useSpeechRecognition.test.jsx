@@ -268,4 +268,47 @@ describe('useSpeechRecognition hook', () => {
     });
     expect(result.current.status).toBe('listening');
   });
+
+  it('completes 10 consecutive recording sessions reliably and rejects empty whitespace transcripts', () => {
+    vi.useFakeTimers();
+    const { result } = renderHook(() => useSpeechRecognition({ lang: 'hi' }));
+
+    for (let i = 1; i <= 10; i += 1) {
+      act(() => {
+        result.current.startListening();
+      });
+      expect(result.current.status).toBe('listening');
+
+      act(() => {
+        mockInstance.onresult({
+          results: [
+            Object.assign([{ transcript: `मैंने ${i} क्विंटल गेहूं बेचा` }], { isFinal: true }),
+          ],
+        });
+        result.current.stopListening();
+        vi.advanceTimersByTime(120);
+      });
+
+      expect(result.current.status).toBe('success');
+      expect(result.current.transcript).toBe(`मैंने ${i} क्विंटल गेहूं बेचा`);
+    }
+
+    // Session 11: Empty / whitespace-only speech -> recoverable no-speech error, then Session 12 works
+    act(() => {
+      result.current.startListening();
+    });
+    act(() => {
+      mockInstance.onresult({
+        results: [Object.assign([{ transcript: '   ' }], { isFinal: true })],
+      });
+      result.current.stopListening();
+    });
+    expect(result.current.status).toBe('error');
+    expect(result.current.errorCode).toBe('no-speech');
+
+    act(() => {
+      result.current.startListening();
+    });
+    expect(result.current.status).toBe('listening');
+  });
 });

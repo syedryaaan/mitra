@@ -1,3 +1,5 @@
+import { apiUrl } from './apiConfig.js';
+
 /**
  * Multilingual Voice Understanding Engine for MandiMitra.
  * Supports Hindi, Hinglish, Telugu, Tenglish, and English.
@@ -382,7 +384,7 @@ export async function parseVoiceWithBackendOrFallback(transcript, language, step
     if (navigator.onLine) {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 3500);
-      const res = await fetch('/api/voice/extract', {
+      const res = await fetch(apiUrl('/api/voice/extract'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ transcript, language, step }),

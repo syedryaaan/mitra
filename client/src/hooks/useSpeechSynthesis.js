@@ -52,6 +52,7 @@ export function useSpeechSynthesis({
   const stop = useCallback(() => {
     speechService.stop();
     if (mountedRef.current && isSupported) {
+      setErrorCode(null);
       setStatus('idle');
     }
   }, [isSupported]);
@@ -68,6 +69,10 @@ export function useSpeechSynthesis({
     }
   }, []);
 
+  const unlock = useCallback(() => {
+    speechService.unlock();
+  }, []);
+
   const speak = useCallback(
     (text, { force = false, customLang, customRate } = {}) => {
       if (!isSupported) {
@@ -80,7 +85,7 @@ export function useSpeechSynthesis({
       }
       setErrorCode(null);
 
-      return speechService.speak(text, {
+      const started = speechService.speak(text, {
         lang: customLang || lang,
         rate: customRate ?? rate,
         voiceURI,
@@ -109,6 +114,10 @@ export function useSpeechSynthesis({
           }
         },
       });
+      if (!started && mountedRef.current) {
+        setStatus('idle');
+      }
+      return started;
     },
     [enabled, isSupported, lang, rate, voiceURI]
   );
@@ -129,6 +138,7 @@ export function useSpeechSynthesis({
     errorCode,
     autoplayBlocked,
     setAutoplayBlocked,
+    unlock,
     speak,
     pause,
     resume,

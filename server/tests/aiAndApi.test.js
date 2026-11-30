@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../src/index.js';
+import { connectDatabase, disconnectDatabase } from '../src/config/db.js';
 import { extractWithConfiguredAI, sanitizeAIExtraction } from '../src/services/aiService.js';
 
 test('sanitizeAIExtraction rejects negative amounts and coerces valid units only', () => {
@@ -236,6 +237,57 @@ test('Express API validates transactions, protects idempotency, handles malforme
     if (createdId) {
       await fetch(`${baseUrl}/api/transactions/${createdId}`, { method: 'DELETE' });
     }
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('Production mode refuses silent local JSON fallback when MONGODB_URI is missing while keeping casual AI chat available', async () => {
+  const prevEnv = process.env.NODE_ENV;
+  const prevUri = process.env.MONGODB_URI;
+  process.env.NODE_ENV = 'production';
+  delete process.env.MONGODB_URI;
+
+  const app = createApp();
+  const server = app.listen(0);
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    await connectDatabase();
+
+    const health = await fetch(`${baseUrl}/api/health`);
+    assert.equal(health.status, 503);
+    const healthJson = await health.json();
+    assert.equal(healthJson.database, 'mongodb-not-configured');
+    assert.equal(healthJson.dbHealthy, false);
+
+    // Transactions must refuse ephemeral JSON persistence with 503
+    const writeRes = await fetch(`${baseUrl}/api/transactions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cropName: 'Wheat', quantity: 10, pricePerUnit: 2200 }),
+    });
+    assert.equal(writeRes.status, 503);
+
+    // Casual assistant chat still responds cleanly even when DB is down
+    const chatRes = await fetch(`${baseUrl}/api/voice/assistant`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ utterance: 'Tell me a joke', language: 'en' }),
+    });
+    assert.equal(chatRes.status, 200);
+
+    // Financial assistant query honestly returns 503 instead of fake zeros
+    const finRes = await fetch(`${baseUrl}/api/voice/assistant`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ utterance: 'What is my total earning?', language: 'en' }),
+    });
+    assert.equal(finRes.status, 503);
+  } finally {
+    process.env.NODE_ENV = prevEnv;
+    if (prevUri !== undefined) process.env.MONGODB_URI = prevUri;
+    await disconnectDatabase();
     await new Promise((resolve) => server.close(resolve));
   }
 });

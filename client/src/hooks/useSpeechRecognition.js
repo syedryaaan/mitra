@@ -38,6 +38,7 @@ export function useSpeechRecognition({
   const [speechProvider, setSpeechProvider] = useState(() =>
     isSpeechRecognitionSupported() ? 'web-speech' : isMediaRecorderSupported() ? 'gemini-audio' : 'none'
   );
+  const [activeStream, setActiveStream] = useState(null);
 
   const isSupported = isSpeechRecognitionSupported() || isMediaRecorderSupported();
   const recognitionRef = useRef(null);
@@ -109,6 +110,9 @@ export function useSpeechRecognition({
       if (mediaStreamRef.current) {
         mediaStreamRef.current.getTracks().forEach((track) => track.stop());
         mediaStreamRef.current = null;
+      }
+      if (mountedRef.current) {
+        setActiveStream(null);
       }
       audioChunksRef.current = [];
 
@@ -282,6 +286,7 @@ export function useSpeechRecognition({
           return;
         }
         mediaStreamRef.current = stream;
+        if (mountedRef.current) setActiveStream(stream);
         setSpeechProvider('gemini-audio');
         const mimeType = window.MediaRecorder.isTypeSupported?.('audio/webm')
           ? 'audio/webm'
@@ -302,6 +307,7 @@ export function useSpeechRecognition({
           stream.getTracks().forEach((t) => t.stop());
           mediaStreamRef.current = null;
           mediaRecorderRef.current = null;
+          if (mountedRef.current) setActiveStream(null);
           if (!mountedRef.current || mySessionId !== sessionIdRef.current || userCancelledRef.current) {
             return;
           }
@@ -382,7 +388,7 @@ export function useSpeechRecognition({
     }
     setSpeechProvider('web-speech');
 
-    const launchNativeSession = (forceRecreate = false, retriedAfterReset = false) => {
+    const launchNativeSession = (forceRecreate = false, retryCount = 0) => {
       if (!mountedRef.current || mySessionId !== sessionIdRef.current) return;
 
       let recognition = !forceRecreate ? recognitionRef.current : null;
@@ -478,15 +484,15 @@ export function useSpeechRecognition({
         isRecognizingRef.current = false;
         const mapped = mapSpeechErrorToCode(event?.error);
 
-        // Chrome occasionally emits transient 'aborted' when starting a 2nd session back-to-back;
-        // recover seamlessly with a fresh instance once before surfacing an error.
-        if (mapped === 'cancelled' && !userCancelledRef.current && !retriedAfterReset) {
+        // Chrome occasionally emits transient 'aborted' when starting consecutive sessions back-to-back;
+        // recover seamlessly with a fresh instance before surfacing an error.
+        if (mapped === 'cancelled' && !userCancelledRef.current && retryCount < 2) {
           detachListeners(recognition);
           recognitionRef.current = null;
           restartDelayRef.current = setTimeout(() => {
             restartDelayRef.current = null;
-            launchNativeSession(true, true);
-          }, 140);
+            launchNativeSession(true, retryCount + 1);
+          }, 160);
           return;
         }
 
@@ -527,14 +533,14 @@ export function useSpeechRecognition({
       } catch (err) {
         clearTimers();
         isRecognizingRef.current = false;
-        // Recover automatically from Chrome InvalidStateError by recreating once after release delay
-        if (err?.name === 'InvalidStateError' && !retriedAfterReset) {
+        // Recover automatically from Chrome InvalidStateError by recreating after release delay
+        if (err?.name === 'InvalidStateError' && retryCount < 2) {
           detachListeners(recognition);
           recognitionRef.current = null;
           restartDelayRef.current = setTimeout(() => {
             restartDelayRef.current = null;
-            launchNativeSession(true, true);
-          }, 140);
+            launchNativeSession(true, retryCount + 1);
+          }, 160);
           return;
         }
         recognitionRef.current = null;
@@ -572,6 +578,7 @@ export function useSpeechRecognition({
     status,
     isSupported,
     speechProvider,
+    activeStream,
     speechLangCode: getSpeechLangCode(lang),
     interimTranscript,
     transcript,
