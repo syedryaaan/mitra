@@ -1,0 +1,87 @@
+export function getDemoTransactions() {
+  const now = Date.now();
+  const day = 24 * 60 * 60 * 1000;
+
+  return [
+    {
+      id: 'DEMO-MM-101',
+      _id: 'DEMO-MM-101',
+      farmerId: 'demo-farmer',
+      cropName: 'Wheat',
+      quantity: 20,
+      unit: 'Quintal',
+      pricePerUnit: 2200,
+      grossAmount: 44000,
+      deductions: [
+        { type: 'transport', label: 'Transport Charges', amount: 500 },
+        { type: 'mandiFee', label: 'Mandi Fee', amount: 200 },
+      ],
+      totalDeductions: 700,
+      netAmount: 43300,
+      amountReceived: 43300,
+      outstandingAmount: 0,
+      paymentStatus: 'Fully Paid',
+      mandiName: 'Sehore Krishi Upaj Mandi',
+      transactionDate: new Date(now - 2 * day).toISOString(),
+      languageRecorded: 'hi',
+      isDemo: true,
+    },
+    {
+      id: 'DEMO-MM-102',
+      _id: 'DEMO-MM-102',
+      farmerId: 'demo-farmer',
+      cropName: 'Rice',
+      quantity: 10,
+      unit: 'Quintal',
+      pricePerUnit: 2500,
+      grossAmount: 25000,
+      deductions: [
+        { type: 'transport', label: 'Transport Charges', amount: 400 },
+        { type: 'mandiFee', label: 'Mandi Fee', amount: 150 },
+      ],
+      totalDeductions: 550,
+      netAmount: 24450,
+      amountReceived: 15000,
+      outstandingAmount: 9450,
+      paymentStatus: 'Partially Paid',
+      mandiName: 'Nalgonda Agricultural Market',
+      transactionDate: new Date(now - 9 * day).toISOString(),
+      languageRecorded: 'te',
+      isDemo: true,
+    },
+    {
+      id: 'DEMO-MM-103',
+      _id: 'DEMO-MM-103',
+      farmerId: 'demo-farmer',
+      cropName: 'Tomatoes',
+      quantity: 100,
+      unit: 'Kg',
+      pricePerUnit: 25,
+      grossAmount: 2500,
+      deductions: [
+        { type: 'transport', label: 'Transport Charges', amount: 150 },
+        { type: 'mandiFee', label: 'Mandi Fee', amount: 50 },
+      ],
+      totalDeductions: 200,
+      netAmount: 2300,
+      amountReceived: 0,
+      outstandingAmount: 2300,
+      paymentStatus: 'Pending',
+      mandiName: 'Madanapalle Tomato Mandi',
+      transactionDate: new Date(now - 34 * day).toISOString(),
+      languageRecorded: 'en',
+      isDemo: true,
+    },
+  ];
+}
+
+export const DEMO_FARMER_PROFILE = {
+  farmerId: 'demo-farmer',
+  name: 'Ramesh Patel',
+  state: 'Madhya Pradesh',
+  district: 'Sehore',
+  village: 'Rampur',
+  preferredCrop: 'Wheat',
+  defaultMandi: 'Sehore Krishi Upaj Mandi',
+  defaultUnit: 'Quintal',
+};
