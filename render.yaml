@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: mandimitra-api
+    env: node
+    rootDir: server
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      # PORT is intentionally omitted: Render injects the correct dynamic PORT automatically.
+      # Setting it here overrides Render's assigned port and causes the health check to fail.
+      - key: MONGODB_URI
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: ALLOWED_ORIGINS
+        # Wildcard covers all *.vercel.app deployments; the explicit URL covers the specific deployment.
+        # Update the explicit URL if your Vercel project URL changes.
+        value: https://*.vercel.app,https://mitra-weld.vercel.app,http://localhost:5173

@@ -196,6 +196,42 @@ test('Express API validates transactions, protects idempotency, handles malforme
     // Unknown API path returns JSON 404
     const notFound = await fetch(`${baseUrl}/api/nonexistent-endpoint`);
     assert.equal(notFound.status, 404);
+
+    // GET / must return JSON (not an HTML "Cannot GET /" Express default)
+    const rootRes = await fetch(`${baseUrl}/`);
+    assert.equal(rootRes.status, 200);
+    const rootBody = await rootRes.json();
+    assert.equal(rootBody.service, 'MandiMitra API');
+    assert.equal(rootBody.status, 'ok');
+    assert.ok(rootBody.health, 'root JSON must include health path');
+
+    // Production CORS & Cross-Origin-Resource-Policy check (Vercel -> Render)
+    // Test with the generic *.vercel.app wildcard pattern
+    const vercelCors = await fetch(`${baseUrl}/api/health`, {
+      headers: { Origin: 'https://mandimitra-demo.vercel.app' },
+    });
+    assert.equal(vercelCors.status, 200);
+    assert.equal(
+      vercelCors.headers.get('access-control-allow-origin'),
+      'https://mandimitra-demo.vercel.app'
+    );
+    assert.equal(vercelCors.headers.get('cross-origin-resource-policy'), 'cross-origin');
+
+    // Test with hyphenated Vercel project URL (the actual deployed URL mitra-weld.vercel.app)
+    const hyphenCors = await fetch(`${baseUrl}/api/health`, {
+      headers: { Origin: 'https://mitra-weld.vercel.app' },
+    });
+    assert.equal(hyphenCors.status, 200);
+    assert.equal(
+      hyphenCors.headers.get('access-control-allow-origin'),
+      'https://mitra-weld.vercel.app',
+      'CORS must allow hyphenated Vercel subdomains like mitra-weld.vercel.app'
+    );
+
+    const blockedCors = await fetch(`${baseUrl}/api/health`, {
+      headers: { Origin: 'https://evil-untrusted.example.com' },
+    });
+    assert.equal(blockedCors.headers.get('access-control-allow-origin'), null);
   } finally {
     if (createdId) {
       await fetch(`${baseUrl}/api/transactions/${createdId}`, { method: 'DELETE' });

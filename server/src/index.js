@@ -52,28 +52,42 @@ export function createApp() {
   const app = express();
   app.disable('x-powered-by');
 
-  // Security headers
+  // Security headers (allow cross-origin audio/API consumption from Vercel frontend)
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'no-referrer');
-    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
     next();
   });
 
-  // Scoped CORS policy
-  const allowedOrigins = (process.env.ALLOWED_ORIGINS || 'http://localhost:5173,http://127.0.0.1:5173')
+  // Scoped CORS policy supporting local Vite, Render, and Vercel deployments
+  const rawAllowedOrigins = process.env.ALLOWED_ORIGINS;
+  const allowedOrigins = (
+    rawAllowedOrigins || 'http://localhost:5173,http://127.0.0.1:5173,https://*.vercel.app'
+  )
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
 
+  const isOriginAllowed = (origin) => {
+    if (!origin) return true;
+    if (allowedOrigins.includes('*') || allowedOrigins.includes(origin)) return true;
+    for (const pattern of allowedOrigins) {
+      if (pattern.includes('*')) {
+        const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[a-z0-9-]+');
+        if (new RegExp(`^${escaped}$`, 'i').test(origin)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
   app.use(
     cors({
       origin(origin, callback) {
-        if (!origin || allowedOrigins.includes('*') || allowedOrigins.includes(origin)) {
-          return callback(null, true);
-        }
-        return callback(null, false);
+        return callback(null, isOriginAllowed(origin));
       },
       methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
       allowedHeaders: ['Content-Type', 'Authorization'],
@@ -83,9 +97,9 @@ export function createApp() {
   app.use('/api/voice/transcribe', express.json({ limit: '4mb' }));
   app.use(express.json({ limit: '512kb' }));
 
-  // Request timeout guard
+  // Request timeout guard (sized for Render + AI turnaround)
   app.use((req, res, next) => {
-    res.setTimeout(15000, () => {
+    res.setTimeout(22000, () => {
       if (!res.headersSent) {
         res.status(504).json({
           success: false,
@@ -130,6 +144,17 @@ export function createApp() {
     return res.status(404).json({
       success: false,
       message: 'API endpoint not found.',
+    });
+  });
+
+  // Root route: returns a JSON service card so `GET /` on Render is never an HTML 404.
+  app.get('/', (_req, res) => {
+    return res.json({
+      service: 'MandiMitra API',
+      status: 'ok',
+      docs: 'https://github.com/syedryaaan/mandimitra#api',
+      health: '/api/health',
+      version: '1.0.0',
     });
   });
 
@@ -209,8 +234,9 @@ if (isEntrypoint) {
   });
 
   connectDatabase().then((dbInfo) => {
-    server = app.listen(PORT, () => {
-      console.log(`🌾 MandiMitra server running at http://localhost:${PORT} (${dbInfo.mode})`);
+    const HOST = process.env.HOST || '0.0.0.0';
+    server = app.listen(PORT, HOST, () => {
+      console.log(`🌾 MandiMitra server running at http://${HOST}:${PORT} (${dbInfo.mode})`);
     });
   });
 }
